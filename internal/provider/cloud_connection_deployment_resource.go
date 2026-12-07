@@ -26,15 +26,20 @@ import (
 // Ensure the implementation satisfies the expected interfaces.
 var (
 	_ resource.Resource                   = &cloudConnectionDeploymentResource{}
+	_ resource.ResourceWithConfigure      = &cloudConnectionDeploymentResource{}
 	_ resource.ResourceWithValidateConfig = &cloudConnectionDeploymentResource{}
 )
 
 // cloudConnectionDeploymentResource records in Traceforce the collector
-// Terraform created for a cloud connection, and clears it on destroy. It keeps
-// the connection's cloud (provider_name) itself: Terraform deletes it before
-// the connection, in a run where the connection is not read first.
+// Terraform created for a cloud connection, and clears it on destroy.
+// provider_name picks the id shapes to check and must be the connection's
+// cloud (checked before recording).
 type cloudConnectionDeploymentResource struct {
-	clients *cloudClients
+	client *traceforce.Client
+}
+
+func (r *cloudConnectionDeploymentResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	r.client = providerClient(req, resp)
 }
 
 type cloudConnectionDeploymentResourceModel struct {
@@ -170,13 +175,29 @@ func checkForCloud(cloud string, plan *cloudConnectionDeploymentResourceModel) d
 // record sends the deployment (create and update) and keeps deployed_at from the answer.
 func (r *cloudConnectionDeploymentResource) record(ctx context.Context, plan *cloudConnectionDeploymentResourceModel) diag.Diagnostics {
 	var diags diag.Diagnostics
-	// The cloud decides what the deployment may carry. Traceforce refuses a
-	// provider_name that is not the connection's cloud (HTTP 403).
+	// The cloud decides what the deployment may carry.
 	if diags.Append(checkForCloud(plan.ProviderName.ValueString(), plan)...); diags.HasError() {
 		return diags
 	}
-	client := clientFor(r.clients, plan.ProviderName, &diags)
+	client := clientFor(r.client, &diags)
 	if client == nil {
+		return diags
+	}
+	// The org token reaches every cloud's connections: a provider_name that is
+	// not the connection's cloud is refused here, before anything is recorded.
+	current, err := client.GetCloudConnection(plan.ConnectionID.ValueString())
+	if err != nil {
+		diags.AddError("Error reading cloud connection", err.Error())
+		return diags
+	}
+	if current == nil {
+		diags.AddError("Error recording cloud connection deployment",
+			fmt.Sprintf("Connection %s was not found in Traceforce (gone or disconnected).", plan.ConnectionID.ValueString()))
+		return diags
+	}
+	if current.Provider != plan.ProviderName.ValueString() {
+		diags.AddAttributeError(path.Root("provider_name"), "Wrong cloud",
+			fmt.Sprintf("Connection %s is %s, not %s.", current.ID, current.Provider, plan.ProviderName.ValueString()))
 		return diags
 	}
 	// Known at apply (not computed); nil when left out: none sent, the stored ones are kept.
@@ -224,7 +245,7 @@ func (r *cloudConnectionDeploymentResource) Read(ctx context.Context, req resour
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	client := clientFor(r.clients, state.ProviderName, &resp.Diagnostics)
+	client := clientFor(r.client, &resp.Diagnostics)
 	if client == nil {
 		return
 	}
@@ -267,7 +288,7 @@ func (r *cloudConnectionDeploymentResource) Delete(ctx context.Context, req reso
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	client := clientFor(r.clients, state.ProviderName, &resp.Diagnostics)
+	client := clientFor(r.client, &resp.Diagnostics)
 	if client == nil {
 		return
 	}

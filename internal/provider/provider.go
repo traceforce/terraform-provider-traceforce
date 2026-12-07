@@ -32,9 +32,6 @@ type traceforceProvider struct {
 	// provider is built and ran locally, and "test" when running acceptance
 	// testing.
 	version string
-	// cloud gives the cloud-connection resources their API client per cloud.
-	// Filled in Configure; the resources are made before it runs.
-	cloud *cloudClients
 }
 
 // traceforceProviderModel describes the provider data model.
@@ -124,15 +121,13 @@ func (p *traceforceProvider) Configure(ctx context.Context, req provider.Configu
 	}
 
 	// API client login when client_id is given, else the api_key as before.
-	// This first login has no cloud: a plain token, for every resource but the
-	// cloud connections (those log in per cloud, see cloudClients).
+	// One client serves every resource, the cloud connections of every cloud too.
 	var client *traceforce.Client
 	var err error
-	creds := traceforce.Credentials{ClientID: login.clientID, ClientSecret: login.clientSecret}
 	if login.clientID != "" {
+		creds := traceforce.Credentials{ClientID: login.clientID, ClientSecret: login.clientSecret}
 		client, err = traceforce.NewClientWithCredentials(creds, login.endpoint, options)
 	} else {
-		creds = traceforce.Credentials{}
 		client, err = traceforce.NewClient(login.apiKey, login.endpoint, options)
 	}
 	if err != nil {
@@ -149,7 +144,6 @@ func (p *traceforceProvider) Configure(ctx context.Context, req provider.Configu
 	// type Configure methods.
 	resp.DataSourceData = client
 	resp.ResourceData = client
-	p.cloud.configure(client, creds, login.endpoint, options)
 }
 
 // providerLogin is how the provider logs in: endpoint, and api_key or an API
@@ -210,7 +204,7 @@ func resolveLogin(config traceforceProviderModel, getenv func(string) string) (p
 			login.clientID = ""
 			diags.AddWarning("Two Traceforce logins in the environment",
 				"Both TRACEFORCE_API_KEY and TRACEFORCE_CLIENT_ID are set; the provider uses TRACEFORCE_API_KEY. "+
-					"traceforce_cloud_connection needs the API client login: set client_id in the provider block or unset TRACEFORCE_API_KEY.")
+					"traceforce_cloud_connection should use the API client login: set client_id in the provider block or unset TRACEFORCE_API_KEY.")
 		}
 	}
 
@@ -247,8 +241,8 @@ func (p *traceforceProvider) Resources(ctx context.Context) []func() resource.Re
 		NewSourceAppResource,
 		NewPostConnectionResource,
 		NewSourceAppDatalakeLinkResource,
-		func() resource.Resource { return &cloudConnectionResource{clients: p.cloud} },
-		func() resource.Resource { return &cloudConnectionDeploymentResource{clients: p.cloud} },
+		func() resource.Resource { return &cloudConnectionResource{} },
+		func() resource.Resource { return &cloudConnectionDeploymentResource{} },
 	}
 }
 
@@ -272,7 +266,6 @@ func New(version string) func() provider.Provider {
 	return func() provider.Provider {
 		return &traceforceProvider{
 			version: version,
-			cloud:   &cloudClients{},
 		}
 	}
 }
