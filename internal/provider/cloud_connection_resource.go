@@ -24,6 +24,7 @@ import (
 // Ensure the implementation satisfies the expected interfaces.
 var (
 	_ resource.Resource                   = &cloudConnectionResource{}
+	_ resource.ResourceWithConfigure      = &cloudConnectionResource{}
 	_ resource.ResourceWithImportState    = &cloudConnectionResource{}
 	_ resource.ResourceWithValidateConfig = &cloudConnectionResource{}
 )
@@ -33,17 +34,33 @@ var cloudProviders = []string{"aws", "m365"}
 
 // cloudConnectionResource registers a customer cloud account (AWS account or
 // Microsoft 365 tenant) with Traceforce at the start of terraform apply, and
-// disconnects it on destroy. Every call uses the API client of the
-// connection's own cloud (provider_name).
+// disconnects it on destroy. Every call uses the provider's API client: an
+// API client's org token reaches the connections of every cloud.
 type cloudConnectionResource struct {
-	clients *cloudClients
+	client *traceforce.Client
 }
 
-// clientFor is the API client for a cloud, or nil with the error added.
-func clientFor(clients *cloudClients, cloud types.String, diags *diag.Diagnostics) *traceforce.Client {
-	client, err := clients.forCloud(cloud.ValueString())
-	if err != nil {
-		diags.AddError("Unable to log in to Traceforce", err.Error())
+func (r *cloudConnectionResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	r.client = providerClient(req, resp)
+}
+
+// providerClient is the provider's API client, once the provider is configured.
+func providerClient(req resource.ConfigureRequest, resp *resource.ConfigureResponse) *traceforce.Client {
+	if req.ProviderData == nil {
+		return nil
+	}
+	client, ok := req.ProviderData.(*traceforce.Client)
+	if !ok {
+		resp.Diagnostics.AddError("Unexpected Provider Configuration",
+			"An error occurred while configuring the provider. Please contact support if this persists.")
+	}
+	return client
+}
+
+// clientFor is the API client, or nil with the error added.
+func clientFor(client *traceforce.Client, diags *diag.Diagnostics) *traceforce.Client {
+	if client == nil {
+		diags.AddError("Unable to log in to Traceforce", "the Traceforce provider is not configured")
 	}
 	return client
 }
@@ -68,8 +85,9 @@ func (r *cloudConnectionResource) Schema(_ context.Context, _ resource.SchemaReq
 		Description: "A customer cloud account Traceforce collects from. Registered at the start of apply; disconnected on destroy. " +
 			"If this organization already has the account (e.g. from an earlier collector, or a lost state), apply takes that " +
 			"connection over and warns. Import an existing connection as <cloud>/<id>, e.g. aws/<id>. " +
-			"Needs the provider to log in with an API client (client_id + client_secret); the provider logs in as the " +
-			"collector of provider_name by itself. An api_key login is refused by Traceforce (HTTP 403) only at apply.",
+			"Use an API client login in the provider (client_id + client_secret): the provider gets its org token at " +
+			"every run, and it reaches the connections of every cloud. A device-scoped api_key is refused by Traceforce " +
+			"(HTTP 403) only at apply.",
 		Attributes: map[string]schema.Attribute{
 			// "provider" is reserved in Terraform resource blocks.
 			"provider_name": schema.StringAttribute{
@@ -194,7 +212,7 @@ func (r *cloudConnectionResource) register(ctx context.Context, config tfsdk.Con
 	if diags.HasError() {
 		return nil, diags
 	}
-	client := clientFor(r.clients, plan.ProviderName, &diags)
+	client := clientFor(r.client, &diags)
 	if client == nil {
 		return nil, diags
 	}
@@ -262,7 +280,7 @@ func (r *cloudConnectionResource) Read(ctx context.Context, req resource.ReadReq
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	client := clientFor(r.clients, state.ProviderName, &resp.Diagnostics)
+	client := clientFor(r.client, &resp.Diagnostics)
 	if client == nil {
 		return
 	}
@@ -303,7 +321,7 @@ func (r *cloudConnectionResource) Delete(ctx context.Context, req resource.Delet
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	client := clientFor(r.clients, state.ProviderName, &resp.Diagnostics)
+	client := clientFor(r.client, &resp.Diagnostics)
 	if client == nil {
 		return
 	}
@@ -313,14 +331,32 @@ func (r *cloudConnectionResource) Delete(ctx context.Context, req resource.Delet
 }
 
 // ImportState takes an existing connection by its cloud and ID:
-// terraform import traceforce_cloud_connection.this aws/<id>. The cloud is
-// needed to log in before the connection can be read.
+// terraform import traceforce_cloud_connection.this aws/<id>. The cloud must be
+// the connection's own (the org token reaches every cloud's connections).
 func (r *cloudConnectionResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	cloud, id, ok := strings.Cut(req.ID, "/")
 	if !ok || id == "" || !slices.Contains(cloudProviders, cloud) {
 		resp.Diagnostics.AddError("Invalid import ID",
 			fmt.Sprintf("Use <cloud>/<connection id>, for example aws/3b0c6d1e-1111-4222-8333-444455556666 (cloud: %s). Got %q.",
 				strings.Join(cloudProviders, ", "), req.ID))
+		return
+	}
+	client := clientFor(r.client, &resp.Diagnostics)
+	if client == nil {
+		return
+	}
+	current, err := client.GetCloudConnection(id)
+	if err != nil {
+		resp.Diagnostics.AddError("Error reading cloud connection", err.Error())
+		return
+	}
+	if current == nil {
+		resp.Diagnostics.AddError("Cloud connection not found",
+			fmt.Sprintf("Connection %s was not found in Traceforce (gone or disconnected).", id))
+		return
+	}
+	if current.Provider != cloud {
+		resp.Diagnostics.AddError("Wrong cloud", fmt.Sprintf("Connection %s is %s, not %s.", id, current.Provider, cloud))
 		return
 	}
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)

@@ -314,8 +314,7 @@ func TestAccCloudConnectionDeploymentDeleteOnOldBackend(t *testing.T) {
 	})
 }
 
-// The deployment logs in as its own provider_name. A cloud that is not the
-// connection's is refused by Traceforce, and nothing is recorded.
+// A provider_name that is not the connection's cloud is refused, and nothing is recorded.
 func TestAccCloudConnectionDeploymentWrongCloud(t *testing.T) {
 	f, endpoint := newFakeAPI(t)
 	resource.Test(t, resource.TestCase{
@@ -330,7 +329,7 @@ resource "traceforce_cloud_connection_deployment" "test" {
   identity_id   = "00000000-0000-4000-8000-0000000000aa"
 }
 `,
-				ExpectError: regexp.MustCompile(`Only the cloud collector may call this`),
+				ExpectError: regexp.MustCompile(`Connection\s+\S+\s+is\s+aws,\s+not\s+m365`),
 			},
 		},
 	})

@@ -95,14 +95,10 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	auth := r.Header.Get("Authorization")
 	notFound := map[string]string{"error": "Connection not found", "code": "connection_not_found"}
 
-	// Login: a plain token, or a cloud's collector token (device_id cloud-collector-<cloud>).
-	if r.Method == http.MethodPost && path == "/api-keys" {
+	// Login: the API client's org token (no device id).
+	if r.Method == http.MethodPost && path == "/auth/token" {
 		f.logins = append(f.logins, body)
-		token := "tok"
-		if device, _ := body["device_id"].(string); device != "" {
-			token += "-" + strings.TrimPrefix(device, "cloud-collector-")
-		}
-		reply(w, 200, map[string]string{"access_token": token})
+		reply(w, 200, map[string]string{"access_token": "tok"})
 		return
 	}
 	if !strings.HasPrefix(auth, "Bearer tok") && auth != "Bearer "+fakeAPIKey {
@@ -115,19 +111,11 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("<html>404: This page could not be found.</html>"))
 		return
 	}
+	// Like Traceforce: the org token reaches the connections of every cloud.
 	conn := "/cloud-connections/"
-	cloud, _ := body["provider"].(string) // POST: the cloud of the body
 	if f.row != nil {
 		id, _ := f.row["id"].(string)
 		conn += id
-		if r.Method != http.MethodPost || path != "/cloud-connections" {
-			cloud, _ = f.row["provider"].(string)
-		}
-	}
-	// Like Traceforce: a client token must be the collector token of the connection's cloud.
-	if strings.HasPrefix(auth, "Bearer tok") && cloud != "" && auth != "Bearer tok-"+cloud {
-		reply(w, 403, map[string]string{"error": "Only the cloud collector may call this"})
-		return
 	}
 
 	switch {
@@ -193,12 +181,12 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// usedLogin says how the fake API was called: "client <device id>" or "api_key".
+// usedLogin says how the fake API was called: "client" (an API client login) or "api_key".
 func (f *fakeAPI) usedLogin() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.logins) > 0 && len(f.auths) > 0 && strings.HasPrefix(f.auths[0], "Bearer tok-") {
-		return "client cloud-collector-" + strings.TrimPrefix(f.auths[0], "Bearer tok-")
+	if len(f.logins) > 0 && len(f.auths) > 0 && f.auths[0] == "Bearer tok" {
+		return "client"
 	}
 	if len(f.auths) > 0 && f.auths[0] == "Bearer "+fakeAPIKey {
 		return "api_key"
