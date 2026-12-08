@@ -331,14 +331,32 @@ func (r *cloudConnectionResource) Delete(ctx context.Context, req resource.Delet
 }
 
 // ImportState takes an existing connection by its cloud and ID:
-// terraform import traceforce_cloud_connection.this aws/<id>. Read then fills
-// provider_name from Traceforce.
+// terraform import traceforce_cloud_connection.this aws/<id>. The cloud must be
+// the connection's own (the org token reaches every cloud's connections).
 func (r *cloudConnectionResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	cloud, id, ok := strings.Cut(req.ID, "/")
 	if !ok || id == "" || !slices.Contains(cloudProviders, cloud) {
 		resp.Diagnostics.AddError("Invalid import ID",
 			fmt.Sprintf("Use <cloud>/<connection id>, for example aws/3b0c6d1e-1111-4222-8333-444455556666 (cloud: %s). Got %q.",
 				strings.Join(cloudProviders, ", "), req.ID))
+		return
+	}
+	client := clientFor(r.client, &resp.Diagnostics)
+	if client == nil {
+		return
+	}
+	current, err := client.GetCloudConnection(id)
+	if err != nil {
+		resp.Diagnostics.AddError("Error reading cloud connection", err.Error())
+		return
+	}
+	if current == nil {
+		resp.Diagnostics.AddError("Cloud connection not found",
+			fmt.Sprintf("Connection %s was not found in Traceforce (gone or disconnected).", id))
+		return
+	}
+	if current.Provider != cloud {
+		resp.Diagnostics.AddError("Wrong cloud", fmt.Sprintf("Connection %s is %s, not %s.", id, current.Provider, cloud))
 		return
 	}
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)

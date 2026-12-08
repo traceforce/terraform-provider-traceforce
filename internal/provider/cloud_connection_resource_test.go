@@ -59,6 +59,20 @@ func TestAccCloudConnectionLifecycle(t *testing.T) {
 				ExpectError:   regexp.MustCompile(`Invalid import ID`),
 			},
 			{
+				// Another cloud's prefix is refused: the connection is AWS.
+				ResourceName:  conn,
+				ImportState:   true,
+				ImportStateId: "m365/" + fakeConnID,
+				ExpectError:   regexp.MustCompile(`Connection\s+\S+\s+is\s+aws,\s+not\s+m365`),
+			},
+			{
+				// An id Traceforce does not have is refused, not imported empty.
+				ResourceName:  conn,
+				ImportState:   true,
+				ImportStateId: "aws/" + otherConnID,
+				ExpectError:   regexp.MustCompile(`was\s+not\s+found\s+in\s+Traceforce`),
+			},
+			{
 				// New bundle: registered again, same connection (no replace).
 				Config: collectorConfig(endpoint, "1.3.0"),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
