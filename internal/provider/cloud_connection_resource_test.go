@@ -45,32 +45,39 @@ func TestAccCloudConnectionLifecycle(t *testing.T) {
 				),
 			},
 			{
-				// Import by cloud and id fills every attribute from Traceforce.
+				// Import by id fills every attribute from Traceforce, the cloud included.
+				ResourceName:      conn,
+				ImportState:       true,
+				ImportStateId:     fakeConnID,
+				ImportStateVerify: true,
+			},
+			{
+				// The older <cloud>/<id> form still imports.
 				ResourceName:      conn,
 				ImportState:       true,
 				ImportStateId:     "aws/" + fakeConnID,
 				ImportStateVerify: true,
 			},
 			{
-				// The import ID is <cloud>/<id>: an id alone is refused, before any call.
-				ResourceName:  conn,
-				ImportState:   true,
-				ImportStateId: fakeConnID,
-				ExpectError:   regexp.MustCompile(`Invalid import ID`),
-			},
-			{
-				// Another cloud's prefix is refused: the connection is AWS.
-				ResourceName:  conn,
-				ImportState:   true,
-				ImportStateId: "m365/" + fakeConnID,
-				ExpectError:   regexp.MustCompile(`Connection\s+\S+\s+is\s+aws,\s+not\s+m365`),
+				// Its cloud is ignored: the connection's own (aws) is read from Traceforce.
+				ResourceName:      conn,
+				ImportState:       true,
+				ImportStateId:     "m365/" + fakeConnID,
+				ImportStateVerify: true,
 			},
 			{
 				// An id Traceforce does not have is refused, not imported empty.
 				ResourceName:  conn,
 				ImportState:   true,
-				ImportStateId: "aws/" + otherConnID,
-				ExpectError:   regexp.MustCompile(`was\s+not\s+found\s+in\s+Traceforce`),
+				ImportStateId: otherConnID,
+				ExpectError:   regexp.MustCompile(`Cannot import non-existent remote object`),
+			},
+			{
+				// Anything else with a slash is not an id, refused before any call.
+				ResourceName:  conn,
+				ImportState:   true,
+				ImportStateId: "gcp/" + fakeConnID,
+				ExpectError:   regexp.MustCompile(`Invalid import ID`),
 			},
 			{
 				// New bundle: registered again, same connection (no replace).
@@ -160,7 +167,7 @@ func TestAccCloudConnectionImportedUppercaseAccount(t *testing.T) {
 				Config:             connectionConfig(endpoint, "m365", upper, "1.2.0", "Test"),
 				ResourceName:       conn,
 				ImportState:        true,
-				ImportStateId:      "m365/" + fakeConnID,
+				ImportStateId:      fakeConnID,
 				ImportStatePersist: true,
 			},
 			{

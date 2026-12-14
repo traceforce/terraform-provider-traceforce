@@ -84,7 +84,7 @@ func (r *cloudConnectionResource) Schema(_ context.Context, _ resource.SchemaReq
 	resp.Schema = schema.Schema{
 		Description: "A customer cloud account Traceforce collects from. Registered at the start of apply; disconnected on destroy. " +
 			"If this organization already has the account (e.g. from an earlier collector, or a lost state), apply takes that " +
-			"connection over and warns. Import an existing connection as <cloud>/<id>, e.g. aws/<id>. " +
+			"connection over and warns. Import an existing connection by its ID (the older <cloud>/<id> form also works). " +
 			"Use an API client login in the provider (client_id + client_secret): the provider gets its org token at " +
 			"every run, and it reaches the connections of every cloud. A device-scoped api_key is refused by Traceforce " +
 			"(HTTP 403) only at apply.",
@@ -330,35 +330,19 @@ func (r *cloudConnectionResource) Delete(ctx context.Context, req resource.Delet
 	}
 }
 
-// ImportState takes an existing connection by its cloud and ID:
-// terraform import traceforce_cloud_connection.this aws/<id>. The cloud must be
-// the connection's own (the org token reaches every cloud's connections).
+// ImportState takes an existing connection by its ID:
+// terraform import traceforce_cloud_connection.this <id>. The older form
+// <cloud>/<id> is still accepted; its cloud is ignored. Read, which runs right
+// after, fills in the connection's cloud and fails for an ID Traceforce does not have.
 func (r *cloudConnectionResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	cloud, id, ok := strings.Cut(req.ID, "/")
-	if !ok || id == "" || !slices.Contains(cloudProviders, cloud) {
+	id := req.ID
+	if cloud, rest, ok := strings.Cut(req.ID, "/"); ok && slices.Contains(cloudProviders, cloud) {
+		id = rest
+	}
+	if id == "" || strings.Contains(id, "/") {
 		resp.Diagnostics.AddError("Invalid import ID",
-			fmt.Sprintf("Use <cloud>/<connection id>, for example aws/3b0c6d1e-1111-4222-8333-444455556666 (cloud: %s). Got %q.",
-				strings.Join(cloudProviders, ", "), req.ID))
-		return
-	}
-	client := clientFor(r.client, &resp.Diagnostics)
-	if client == nil {
-		return
-	}
-	current, err := client.GetCloudConnection(id)
-	if err != nil {
-		resp.Diagnostics.AddError("Error reading cloud connection", err.Error())
-		return
-	}
-	if current == nil {
-		resp.Diagnostics.AddError("Cloud connection not found",
-			fmt.Sprintf("Connection %s was not found in Traceforce (gone or disconnected).", id))
-		return
-	}
-	if current.Provider != cloud {
-		resp.Diagnostics.AddError("Wrong cloud", fmt.Sprintf("Connection %s is %s, not %s.", id, current.Provider, cloud))
+			fmt.Sprintf("Use the connection ID, for example 3b0c6d1e-1111-4222-8333-444455556666. Got %q.", req.ID))
 		return
 	}
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("provider_name"), cloud)...)
 }

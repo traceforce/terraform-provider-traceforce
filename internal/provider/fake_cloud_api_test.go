@@ -17,19 +17,21 @@ import (
 )
 
 // A fake Traceforce API for the cloud-connection tests (no API key needed).
-// It holds one connection and answers like the nextjs routes.
+// It holds one connection, plus one per other cloud, and answers like the nextjs routes.
 
 const (
 	fakeConnID  = "3b0c6d1e-1111-4222-8333-444455556666"
 	otherConnID = "3b0c6d1e-9999-4222-8333-444455556666"
-	fakeAPIKey  = "key-1" // the api_key the fake accepts
+	cloud2ID    = "3b0c6d1e-2222-4222-8333-444455556666" // the connection of a second cloud
+	fakeAPIKey  = "key-1"                                // the api_key the fake accepts
 )
 
 type fakeAPI struct {
 	mu       sync.Mutex
 	logins   []map[string]any
-	auths    []string       // Authorization of each cloud-connection call
-	row      map[string]any // nil = no connection
+	auths    []string                  // Authorization of each cloud-connection call
+	row      map[string]any            // nil = no connection
+	others   map[string]map[string]any // connections of other clouds than row's, by id
 	posts    []map[string]any
 	deletes  int
 	tooOld   bool // answer 426 on register
@@ -117,6 +119,9 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		id, _ := f.row["id"].(string)
 		conn += id
 	}
+	if f.serveOtherCloud(w, r.Method, path, body) {
+		return
+	}
 
 	switch {
 	case r.Method == http.MethodPost && path == "/cloud-connections":
@@ -179,6 +184,46 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		reply(w, 404, notFound)
 	}
+}
+
+// serveOtherCloud answers a register for a second cloud and the calls on its
+// connection; false for everything else.
+func (f *fakeAPI) serveOtherCloud(w http.ResponseWriter, method, path string, body map[string]any) bool {
+	if method == http.MethodPost && path == "/cloud-connections" && f.row != nil && body["provider"] != f.row["provider"] {
+		if f.others == nil {
+			f.others = map[string]map[string]any{}
+		}
+		created := f.others[cloud2ID] == nil
+		if created {
+			f.others[cloud2ID] = map[string]any{"id": cloud2ID, "provider": body["provider"], "status": "pending", "name": nil, "regions": []string{}}
+		}
+		other := f.others[cloud2ID]
+		account, _ := body["account"].(string)
+		other["account"] = strings.ToLower(account)
+		other["module_version"], other["module_commit"] = body["module_version"], body["module_commit"]
+		if name, ok := body["name"]; ok {
+			other["name"] = name
+		}
+		answer := map[string]any{"created": created}
+		for k, v := range f.others[cloud2ID] {
+			answer[k] = v
+		}
+		reply(w, 200, answer)
+		return true
+	}
+	other := f.others[strings.TrimPrefix(path, "/cloud-connections/")]
+	switch {
+	case other == nil:
+		return false
+	case method == http.MethodGet:
+		reply(w, 200, other)
+	case method == http.MethodDelete:
+		delete(f.others, other["id"].(string))
+		reply(w, 200, map[string]bool{"disconnected": true})
+	default:
+		return false
+	}
+	return true
 }
 
 // usedLogin says how the fake API was called: "client" (an API client login) or "api_key".

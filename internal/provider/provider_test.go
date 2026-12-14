@@ -180,3 +180,44 @@ func TestAccProviderLoginServesEveryCloud(t *testing.T) {
 		}},
 	})
 }
+
+// One provider configuration logs in once per Terraform run, whatever clouds it
+// manages: a run with an AWS and a Microsoft 365 connection logs in as often as
+// the same run with AWS only.
+func TestAccProviderOneLoginForBothClouds(t *testing.T) {
+	logins := func(config func(endpoint string) string, check resource.TestCheckFunc) int {
+		f, endpoint := newFakeAPI(t)
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps:                    []resource.TestStep{{Config: config(endpoint), Check: check}},
+		})
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.logins)
+	}
+	awsOnly := logins(func(endpoint string) string { return collectorConfig(endpoint, "1.2.0") },
+		resource.TestCheckResourceAttr(conn, "provider_name", "aws"))
+	both := logins(func(endpoint string) string {
+		return collectorConfig(endpoint, "1.2.0") + `
+resource "traceforce_cloud_connection" "tenant" {
+  provider_name  = "m365"
+  account        = "00000000-0000-4000-8000-0000000000aa"
+  module_version = "1.2.0"
+}
+`
+	}, resource.ComposeAggregateTestCheckFunc(
+		resource.TestCheckResourceAttr(conn, "provider_name", "aws"),
+		resource.TestCheckResourceAttr("traceforce_cloud_connection.tenant", "provider_name", "m365"),
+		// Terraform creates both at once, so either may be registered first.
+		func(s *terraform.State) error {
+			aws, tenant := s.RootModule().Resources[conn], s.RootModule().Resources["traceforce_cloud_connection.tenant"]
+			if aws == nil || tenant == nil || aws.Primary.ID == tenant.Primary.ID {
+				return fmt.Errorf("want two connections with their own ids")
+			}
+			return nil
+		},
+	))
+	if awsOnly == 0 || both != awsOnly {
+		t.Fatalf("logins: %d with AWS and Microsoft 365, %d with AWS only; want the same (one per run)", both, awsOnly)
+	}
+}
