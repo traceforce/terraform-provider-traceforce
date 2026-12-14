@@ -218,7 +218,7 @@ func (f *fakeAPI) serveOtherCloud(w http.ResponseWriter, method, path string, bo
 	case method == http.MethodGet:
 		reply(w, 200, other)
 	case method == http.MethodDelete:
-		delete(f.others, other["id"].(string))
+		delete(f.others, strings.TrimPrefix(path, "/cloud-connections/"))
 		reply(w, 200, map[string]bool{"disconnected": true})
 	default:
 		return false
