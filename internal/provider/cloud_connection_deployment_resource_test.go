@@ -29,7 +29,6 @@ func deploymentConfig(endpoint, collectorID, extra string) string {
 	return collectorConfig(endpoint, "1.2.0") + fmt.Sprintf(`
 resource "traceforce_cloud_connection_deployment" "test" {
   connection_id = traceforce_cloud_connection.test.id
-  provider_name = traceforce_cloud_connection.test.provider_name
   collector_id  = %q
   identity_id   = "arn:aws:iam::111111111111:role/R"
 %s
@@ -219,7 +218,6 @@ func TestAccCloudConnectionDeploymentNewConnectionReplaces(t *testing.T) {
 				Config: collectorConfig(endpoint, "1.2.0") + fmt.Sprintf(`
 resource "traceforce_cloud_connection_deployment" "test" {
   connection_id = %q
-  provider_name = "aws"
   collector_id  = %q
   identity_id   = "arn:aws:iam::111111111111:role/R"
 }
@@ -314,9 +312,9 @@ func TestAccCloudConnectionDeploymentDeleteOnOldBackend(t *testing.T) {
 	})
 }
 
-// The deployment logs in as its own provider_name. A cloud that is not the
-// connection's is refused by Traceforce, and nothing is recorded.
-func TestAccCloudConnectionDeploymentWrongCloud(t *testing.T) {
+// The ids are checked against the connection's own cloud: a Function App on an
+// AWS connection is refused, and nothing is recorded.
+func TestAccCloudConnectionDeploymentIdsFollowTheConnectionsCloud(t *testing.T) {
 	f, endpoint := newFakeAPI(t)
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
@@ -325,12 +323,11 @@ func TestAccCloudConnectionDeploymentWrongCloud(t *testing.T) {
 				Config: collectorConfig(endpoint, "1.2.0") + `
 resource "traceforce_cloud_connection_deployment" "test" {
   connection_id = traceforce_cloud_connection.test.id
-  provider_name = "m365"
   collector_id  = "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg/providers/Microsoft.Web/sites/c"
   identity_id   = "00000000-0000-4000-8000-0000000000aa"
 }
 `,
-				ExpectError: regexp.MustCompile(`Only the cloud collector may call this`),
+				ExpectError: regexp.MustCompile(`For\s+a\s+aws\s+connection\s+collector_id\s+must\s+be\s+a\s+Lambda\s+function\s+ARN`),
 			},
 		},
 	})
@@ -339,22 +336,25 @@ resource "traceforce_cloud_connection_deployment" "test" {
 	}
 }
 
-func TestAccCloudConnectionDeploymentUnknownCloud(t *testing.T) {
-	_, endpoint := newFakeAPI(t)
+// A connection Traceforce does not have is refused before anything is recorded.
+func TestAccCloudConnectionDeploymentConnectionNotFound(t *testing.T) {
+	f, endpoint := newFakeAPI(t)
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
-				Config: collectorConfig(endpoint, "1.2.0") + `
+				Config: collectorConfig(endpoint, "1.2.0") + fmt.Sprintf(`
 resource "traceforce_cloud_connection_deployment" "test" {
-  connection_id = traceforce_cloud_connection.test.id
-  provider_name = "gcp"
-  collector_id  = "c"
-  identity_id   = "i"
+  connection_id = %q
+  collector_id  = %q
+  identity_id   = "arn:aws:iam::111111111111:role/R"
 }
-`,
-				ExpectError: regexp.MustCompile(`provider_name must be one of aws, m365`),
+`, otherConnID, lambdaA),
+				ExpectError: regexp.MustCompile(`was\s+not\s+found\s+in\s+Traceforce`),
 			},
 		},
 	})
+	if len(f.puts) != 0 {
+		t.Fatalf("nothing should be recorded, got %d PUTs", len(f.puts))
+	}
 }

@@ -34,14 +34,10 @@ func TestAccCloudConnectionLifecycle(t *testing.T) {
 					resource.TestCheckResourceAttr(conn, "name", "Test"),
 					resource.TestCheckNoResourceAttr(conn, "module_commit"),
 					f.expect(func() error {
-						// The provider's own login has no device id; the connection's is its cloud's collector.
-						first := f.logins[0]
-						if _, labelled := first["device_id"]; labelled || first["client_id"] != "client-1" || first["client_secret"] != "secret-1" {
-							return fmt.Errorf("first login sent %v", first)
-						}
+						// One login per Terraform operation, with the API client and no device id.
 						for _, login := range f.logins {
-							if device, labelled := login["device_id"]; labelled && device != "cloud-collector-aws" {
-								return fmt.Errorf("a login sent device_id %v", device)
+							if _, labelled := login["device_id"]; labelled || login["client_id"] != "client-1" || login["client_secret"] != "secret-1" {
+								return fmt.Errorf("a login sent %v", login)
 							}
 						}
 						return nil
@@ -49,17 +45,38 @@ func TestAccCloudConnectionLifecycle(t *testing.T) {
 				),
 			},
 			{
-				// Import by cloud and id fills every attribute from Traceforce.
+				// Import by id fills every attribute from Traceforce, the cloud included.
+				ResourceName:      conn,
+				ImportState:       true,
+				ImportStateId:     fakeConnID,
+				ImportStateVerify: true,
+			},
+			{
+				// The older <cloud>/<id> form still imports.
 				ResourceName:      conn,
 				ImportState:       true,
 				ImportStateId:     "aws/" + fakeConnID,
 				ImportStateVerify: true,
 			},
 			{
-				// The cloud is needed to log in: an id alone is refused, before any call.
+				// Its cloud is ignored: the connection's own (aws) is read from Traceforce.
+				ResourceName:      conn,
+				ImportState:       true,
+				ImportStateId:     "m365/" + fakeConnID,
+				ImportStateVerify: true,
+			},
+			{
+				// An id Traceforce does not have is refused, not imported empty.
 				ResourceName:  conn,
 				ImportState:   true,
-				ImportStateId: fakeConnID,
+				ImportStateId: otherConnID,
+				ExpectError:   regexp.MustCompile(`Cannot import non-existent remote object`),
+			},
+			{
+				// Anything else with a slash is not an id, refused before any call.
+				ResourceName:  conn,
+				ImportState:   true,
+				ImportStateId: "gcp/" + fakeConnID,
 				ExpectError:   regexp.MustCompile(`Invalid import ID`),
 			},
 			{
@@ -150,7 +167,7 @@ func TestAccCloudConnectionImportedUppercaseAccount(t *testing.T) {
 				Config:             connectionConfig(endpoint, "m365", upper, "1.2.0", "Test"),
 				ResourceName:       conn,
 				ImportState:        true,
-				ImportStateId:      "m365/" + fakeConnID,
+				ImportStateId:      fakeConnID,
 				ImportStatePersist: true,
 			},
 			{
@@ -257,9 +274,7 @@ func TestCreateWarnsOnlyForAnExistingConnection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			clients := &cloudClients{}
-			clients.configure(client, traceforce.Credentials{}, endpoint, nil) // an api_key login: one client for every cloud
-			r := &cloudConnectionResource{clients: clients}
+			r := &cloudConnectionResource{client: client}
 			var s fwresource.SchemaResponse
 			r.Schema(ctx, fwresource.SchemaRequest{}, &s)
 			plan := tfsdk.Plan{Schema: s.Schema}

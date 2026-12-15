@@ -13,7 +13,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
-	traceforce "github.com/traceforce/traceforce-go-sdk"
 )
 
 const (
@@ -135,9 +134,9 @@ func TestAccProviderLogin(t *testing.T) {
 		{"both logins in the environment use TRACEFORCE_API_KEY, as before",
 			map[string]string{"TRACEFORCE_API_KEY": fakeAPIKey, "TRACEFORCE_CLIENT_ID": "client-1", "TRACEFORCE_CLIENT_SECRET": "secret-1"},
 			``, "api_key"},
-		{"a client login from the environment logs in as the connection's cloud collector",
+		{"a client login from the environment",
 			map[string]string{"TRACEFORCE_CLIENT_ID": "client-1", "TRACEFORCE_CLIENT_SECRET": "secret-1"},
-			``, "client cloud-collector-aws"},
+			``, "client"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, v := range []string{"TRACEFORCE_API_KEY", "TRACEFORCE_CLIENT_ID", "TRACEFORCE_CLIENT_SECRET"} {
@@ -160,16 +159,21 @@ func TestAccProviderLogin(t *testing.T) {
 	}
 }
 
-// An M365 connection logs in as the M365 collector, with the same provider block.
-func TestAccProviderLoginUsesTheConnectionsCloud(t *testing.T) {
+// An M365 connection uses the provider's one login, as an AWS connection does.
+func TestAccProviderLoginServesEveryCloud(t *testing.T) {
 	f, endpoint := newFakeAPI(t)
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{{
 			Config: connectionConfig(endpoint, "m365", "00000000-0000-4000-8000-0000000000aa", "1.2.0", "Test"),
 			Check: func(*terraform.State) error {
-				if got := f.usedLogin(); got != "client cloud-collector-m365" {
-					return fmt.Errorf("logged in with %s, want client cloud-collector-m365", got)
+				if got := f.usedLogin(); got != "client" {
+					return fmt.Errorf("logged in with %s, want client", got)
+				}
+				for _, login := range f.logins {
+					if _, labelled := login["device_id"]; labelled {
+						return fmt.Errorf("a login sent device_id: %v", login)
+					}
 				}
 				return nil
 			},
@@ -177,35 +181,43 @@ func TestAccProviderLoginUsesTheConnectionsCloud(t *testing.T) {
 	})
 }
 
-// cloudClients: one login per cloud, kept; an api_key client serves every cloud.
-func TestCloudClients(t *testing.T) {
-	f, endpoint := newFakeAPI(t)
-	creds := traceforce.Credentials{ClientID: "client-1", ClientSecret: "secret-1"}
-	plain, err := traceforce.NewClientWithCredentials(creds, endpoint, nil)
-	if err != nil {
-		t.Fatal(err)
+// One provider configuration logs in once per Terraform run, whatever clouds it
+// manages: a run with an AWS and a Microsoft 365 connection logs in as often as
+// the same run with AWS only.
+func TestAccProviderOneLoginForBothClouds(t *testing.T) {
+	logins := func(config func(endpoint string) string, check resource.TestCheckFunc) int {
+		f, endpoint := newFakeAPI(t)
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps:                    []resource.TestStep{{Config: config(endpoint), Check: check}},
+		})
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.logins)
 	}
-	clients := &cloudClients{}
-	if _, err := clients.forCloud("aws"); err == nil {
-		t.Fatal("want an error before the provider is configured")
-	}
-	clients.configure(plain, creds, endpoint, nil)
-	aws, err := clients.forCloud("aws")
-	again, _ := clients.forCloud("aws")
-	m365, err2 := clients.forCloud("m365")
-	if err != nil || err2 != nil || aws != again || aws == m365 || aws == plain {
-		t.Fatalf("want one kept client per cloud, got aws=%p again=%p m365=%p plain=%p (%v, %v)", aws, again, m365, plain, err, err2)
-	}
-	if _, err := clients.forCloud(""); err == nil {
-		t.Fatal("want an error for an unknown cloud")
-	}
-	if len(f.logins) != 3 || f.logins[1]["device_id"] != "cloud-collector-aws" || f.logins[2]["device_id"] != "cloud-collector-m365" {
-		t.Fatalf("want 3 logins (plain, aws, m365), got %v", f.logins)
-	}
-
-	keyClient, _ := traceforce.NewClient(fakeAPIKey, endpoint, nil)
-	clients.configure(keyClient, traceforce.Credentials{}, endpoint, nil)
-	if c, err := clients.forCloud("aws"); err != nil || c != keyClient {
-		t.Fatalf("an api_key login uses its one client, got %p (%v)", c, err)
+	awsOnly := logins(func(endpoint string) string { return collectorConfig(endpoint, "1.2.0") },
+		resource.TestCheckResourceAttr(conn, "provider_name", "aws"))
+	both := logins(func(endpoint string) string {
+		return collectorConfig(endpoint, "1.2.0") + `
+resource "traceforce_cloud_connection" "tenant" {
+  provider_name  = "m365"
+  account        = "00000000-0000-4000-8000-0000000000aa"
+  module_version = "1.2.0"
+}
+`
+	}, resource.ComposeAggregateTestCheckFunc(
+		resource.TestCheckResourceAttr(conn, "provider_name", "aws"),
+		resource.TestCheckResourceAttr("traceforce_cloud_connection.tenant", "provider_name", "m365"),
+		// Terraform creates both at once, so either may be registered first.
+		func(s *terraform.State) error {
+			aws, tenant := s.RootModule().Resources[conn], s.RootModule().Resources["traceforce_cloud_connection.tenant"]
+			if aws == nil || tenant == nil || aws.Primary.ID == tenant.Primary.ID {
+				return fmt.Errorf("want two connections with their own ids")
+			}
+			return nil
+		},
+	))
+	if awsOnly == 0 || both != awsOnly {
+		t.Fatalf("logins: %d with AWS and Microsoft 365, %d with AWS only; want the same (one per run)", both, awsOnly)
 	}
 }

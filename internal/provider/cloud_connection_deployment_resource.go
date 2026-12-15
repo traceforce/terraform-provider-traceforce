@@ -9,8 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -26,20 +24,23 @@ import (
 // Ensure the implementation satisfies the expected interfaces.
 var (
 	_ resource.Resource                   = &cloudConnectionDeploymentResource{}
+	_ resource.ResourceWithConfigure      = &cloudConnectionDeploymentResource{}
 	_ resource.ResourceWithValidateConfig = &cloudConnectionDeploymentResource{}
 )
 
 // cloudConnectionDeploymentResource records in Traceforce the collector
-// Terraform created for a cloud connection, and clears it on destroy. It keeps
-// the connection's cloud (provider_name) itself: Terraform deletes it before
-// the connection, in a run where the connection is not read first.
+// Terraform created for a cloud connection, and clears it on destroy. The
+// connection's cloud, read before recording, picks the id shapes to check.
 type cloudConnectionDeploymentResource struct {
-	clients *cloudClients
+	client *traceforce.Client
+}
+
+func (r *cloudConnectionDeploymentResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	r.client = providerClient(req, resp)
 }
 
 type cloudConnectionDeploymentResourceModel struct {
 	ConnectionID types.String `tfsdk:"connection_id"`
-	ProviderName types.String `tfsdk:"provider_name"`
 	CollectorID  types.String `tfsdk:"collector_id"`
 	IdentityID   types.String `tfsdk:"identity_id"`
 	Regions      types.Set    `tfsdk:"regions"`
@@ -61,14 +62,8 @@ func (r *cloudConnectionDeploymentResource) Schema(_ context.Context, _ resource
 				Required:      true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
-			"provider_name": schema.StringAttribute{
-				Description: "Cloud of the connection: aws or m365. Set it from the connection: " +
-					"traceforce_cloud_connection.<name>.provider_name.",
-				Required:      true,
-				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
-			},
 			"collector_id": schema.StringAttribute{
-				Description: "AWS: Lambda ARN. Microsoft 365: Function App resource ID.",
+				Description: "AWS: Lambda ARN. Microsoft 365: Function App resource ID. Checked against the connection's cloud.",
 				Required:    true,
 			},
 			"identity_id": schema.StringAttribute{
@@ -90,16 +85,9 @@ func (r *cloudConnectionDeploymentResource) Schema(_ context.Context, _ resource
 	}
 }
 
-// ValidateConfig refuses an unknown cloud, an empty regions set (it would not
-// clear the stored regions) and a null or empty region (it would fail or send
-// "" at apply).
+// ValidateConfig refuses an empty regions set (it would not clear the stored
+// regions) and a null or empty region (it would fail or send "" at apply).
 func (r *cloudConnectionDeploymentResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	var cloud types.String
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("provider_name"), &cloud)...)
-	if !cloud.IsNull() && !cloud.IsUnknown() && !slices.Contains(cloudProviders, cloud.ValueString()) {
-		resp.Diagnostics.AddAttributeError(path.Root("provider_name"), "Unknown cloud",
-			fmt.Sprintf("provider_name must be one of %s, got %q.", strings.Join(cloudProviders, ", "), cloud.ValueString()))
-	}
 	var regions types.Set
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("regions"), &regions)...)
 	if regions.IsNull() || regions.IsUnknown() {
@@ -170,13 +158,22 @@ func checkForCloud(cloud string, plan *cloudConnectionDeploymentResourceModel) d
 // record sends the deployment (create and update) and keeps deployed_at from the answer.
 func (r *cloudConnectionDeploymentResource) record(ctx context.Context, plan *cloudConnectionDeploymentResourceModel) diag.Diagnostics {
 	var diags diag.Diagnostics
-	// The cloud decides what the deployment may carry. Traceforce refuses a
-	// provider_name that is not the connection's cloud (HTTP 403).
-	if diags.Append(checkForCloud(plan.ProviderName.ValueString(), plan)...); diags.HasError() {
+	client := clientFor(r.client, &diags)
+	if client == nil {
 		return diags
 	}
-	client := clientFor(r.clients, plan.ProviderName, &diags)
-	if client == nil {
+	current, err := client.GetCloudConnection(plan.ConnectionID.ValueString())
+	if err != nil {
+		diags.AddError("Error reading cloud connection", err.Error())
+		return diags
+	}
+	if current == nil {
+		diags.AddError("Error recording cloud connection deployment",
+			fmt.Sprintf("Connection %s was not found in Traceforce (gone or disconnected).", plan.ConnectionID.ValueString()))
+		return diags
+	}
+	// The connection's cloud decides what the deployment may carry.
+	if diags.Append(checkForCloud(current.Provider, plan)...); diags.HasError() {
 		return diags
 	}
 	// Known at apply (not computed); nil when left out: none sent, the stored ones are kept.
@@ -224,7 +221,7 @@ func (r *cloudConnectionDeploymentResource) Read(ctx context.Context, req resour
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	client := clientFor(r.clients, state.ProviderName, &resp.Diagnostics)
+	client := clientFor(r.client, &resp.Diagnostics)
 	if client == nil {
 		return
 	}
@@ -267,7 +264,7 @@ func (r *cloudConnectionDeploymentResource) Delete(ctx context.Context, req reso
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	client := clientFor(r.clients, state.ProviderName, &resp.Diagnostics)
+	client := clientFor(r.client, &resp.Diagnostics)
 	if client == nil {
 		return
 	}
